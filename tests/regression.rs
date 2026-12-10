@@ -168,3 +168,24 @@ fn gif_regressions() {
 
     while let Some(Ok(_frame)) = frames.next() {}
 }
+
+/// Check that a layered AVIF decodes to its final layer, which libavif shows, not its base layer.
+#[test]
+#[cfg(feature = "avif-native")]
+fn avif_layered_image_decodes_to_its_final_layer() {
+    const LOSSY_TOLERANCE: u8 = 8;
+    const FIXTURE_SIDE: u32 = 16;
+    let path: PathBuf = BASE_PATH
+        .iter()
+        .collect::<PathBuf>()
+        .join(IMAGE_DIR)
+        .join("avif/layered/red-then-blue.avif");
+    let image = image::open(path).unwrap().into_rgb8();
+    assert_eq!(image.dimensions(), (FIXTURE_SIDE, FIXTURE_SIDE));
+    for &image::Rgb([red, _, blue]) in image.pixels() {
+        assert!(
+            red <= LOSSY_TOLERANCE && blue >= u8::MAX - LOSSY_TOLERANCE,
+            "decoded ({red}, _, {blue}), not the solid blue final layer over the red base layer"
+        );
+    }
+}

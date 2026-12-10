@@ -193,21 +193,42 @@ fn tiff() {
 #[test]
 #[cfg(all(feature = "avif", feature = "avif-native"))]
 fn avif() {
-    use image::codecs::avif::AvifDecoder;
+    use image::{codecs::avif::AvifDecoder, ImageError};
 
     let image = test_image(ImageFormat::Avif);
     // sanity check that our image loads successfully without limits
     assert!(load_from_memory_with_format(&image, ImageFormat::Avif).is_ok());
-    // check that the limits implementation is not overly restrictive
-    assert!(load_through_reader(&image, ImageFormat::Avif, permissive_limits()).is_ok());
+    // check that the limits implementation is not overly restrictive: the decoder holds its picture (3 bytes per pixel at 4:4:4) while it fills the RGBA8 output (4 bytes per pixel)
+    let mut picture_and_output_limits = permissive_limits();
+    picture_and_output_limits.max_alloc = Some((WIDTH * HEIGHT * 8).into()); // `* 7` plus the picture's 64 bytes of alignment padding would be an exact fit; `* 8` allows some slack space
+    assert!(load_through_reader(&image, ImageFormat::Avif, picture_and_output_limits).is_ok());
     // image::ImageReader
     assert!(load_through_reader(&image, ImageFormat::Avif, width_height_limits()).is_err());
     assert!(load_through_reader(&image, ImageFormat::Avif, allocation_limits()).is_err());
+    // the picture and the RGBA8 output each fit this limit, but not both at once
+    let mut output_limits = permissive_limits();
+    output_limits.max_alloc = Some((WIDTH * HEIGHT * 4).into());
+    assert!(matches!(
+        load_through_reader(&image, ImageFormat::Avif, output_limits.clone()),
+        Err(ImageError::Limits(_))
+    ));
 
     // AvifDecoder
     let mut decoder = AvifDecoder::new(Cursor::new(&image)).unwrap();
     assert!(decoder.set_limits(width_height_limits()).is_err());
-    // No tests for allocation limits because the caller is responsible for allocating the buffer in this case.
+    // The limits given at construction refuse a picture before it is allocated: the allocation limit is below the luma plane alone, and only the pictures are charged.
+    let mut width_limit = Limits::no_limits();
+    width_limit.max_image_width = Some(WIDTH / 2);
+    for limits in [width_height_limits(), width_limit, allocation_limits()] {
+        assert!(matches!(
+            AvifDecoder::with_limits(Cursor::new(&image), limits),
+            Err(ImageError::Limits(_))
+        ));
+    }
+    assert!(AvifDecoder::with_limits(Cursor::new(&image), permissive_limits()).is_ok());
+    // without `ImageReader::decode`'s output reservation, the picture alone fits
+    let mut decoder = AvifDecoder::with_limits(Cursor::new(&image), output_limits.clone()).unwrap();
+    assert!(decoder.set_limits(output_limits).is_ok());
 }
 
 #[test]
