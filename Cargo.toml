@@ -126,3 +126,6 @@ harness = false
 # TODO: remove when shipping the next major release after 0.25
 [package.metadata.cargo-semver-checks.lints]
 enum_discriminants_undefined_non_unit_variant = { level = "warn" }
+
+[patch.crates-io]
+mp4parse = { git = "https://github.com/darkguy2008/mp4parse-rust", rev = "0c9e8a010fd818cc71f10427945773355c5d8320" }

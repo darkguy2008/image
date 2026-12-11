@@ -168,3 +168,34 @@ fn gif_regressions() {
 
     while let Some(Ok(_frame)) = frames.next() {}
 }
+
+/// Check that an AVIF decodes with the matrix and range in its `colr` nclx box, which libavif uses.
+#[test]
+#[cfg(feature = "avif-native")]
+fn avif_decodes_with_the_matrix_from_its_nclx_box() {
+    const ROUNDING_TOLERANCE: u8 = 2;
+    const FIXTURE_SIDE: u32 = 16;
+    for fixture in [
+        "blue-matrix2.avif",
+        "blue-matrix4.avif",
+        "blue-matrix6.avif",
+        "blue-matrix7.avif",
+    ] {
+        let path: PathBuf = BASE_PATH
+            .iter()
+            .collect::<PathBuf>()
+            .join(IMAGE_DIR)
+            .join("avif/colour")
+            .join(fixture);
+        let image = image::open(path).unwrap().into_rgb8();
+        assert_eq!(image.dimensions(), (FIXTURE_SIDE, FIXTURE_SIDE));
+        for &image::Rgb([red, green, blue]) in image.pixels() {
+            assert!(
+                red <= ROUNDING_TOLERANCE
+                    && green <= ROUNDING_TOLERANCE
+                    && blue >= u8::MAX - ROUNDING_TOLERANCE,
+                "{fixture} decoded ({red}, {green}, {blue}), not solid blue"
+            );
+        }
+    }
+}
