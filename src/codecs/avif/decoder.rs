@@ -24,6 +24,7 @@ use crate::codecs::avif::ycgco::{
 use crate::codecs::avif::yuv::*;
 use dav1d::{PixelLayout, PlanarImageComponent};
 use mp4parse::{read_avif, ParseStrictness};
+use num_traits::FromPrimitive;
 
 fn error_map<E: Into<Box<dyn Error + Send + Sync>>>(err: E) -> ImageError {
     ImageError::Decoding(DecodingError::new(ImageFormat::Avif.into(), err))
@@ -38,6 +39,8 @@ pub struct AvifDecoder<R> {
     alpha_picture: Option<Picture>,
     icc_profile: Option<Vec<u8>>,
     budget: Arc<Mutex<Budget>>,
+    matrix_coefficients: dav1d::pixel::MatrixCoefficients,
+    color_range: dav1d::pixel::YUVRange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +257,22 @@ impl<R: Read> AvifDecoder<R> {
             .icc_colour_information()
             .map(|x| x.ok().unwrap_or_default())
             .map(|x| x.to_vec());
+        let (matrix_coefficients, color_range) = match ctx.nclx_colour_information() {
+            Some(nclx) => {
+                let nclx = nclx.map_err(error_map)?;
+                let range = if nclx.full_range_flag {
+                    dav1d::pixel::YUVRange::Full
+                } else {
+                    dav1d::pixel::YUVRange::Limited
+                };
+                (
+                    dav1d::pixel::MatrixCoefficients::from_u8(nclx.matrix_coefficients)
+                        .unwrap_or(dav1d::pixel::MatrixCoefficients::Reserved),
+                    range,
+                )
+            }
+            None => (picture.matrix_coefficients(), picture.color_range()),
+        };
 
         match picture.bit_depth() {
             8 => (),
@@ -274,6 +293,8 @@ impl<R: Read> AvifDecoder<R> {
             alpha_picture,
             icc_profile,
             budget,
+            matrix_coefficients,
+            color_range,
         })
     }
 }
@@ -411,12 +432,10 @@ fn get_matrix(
         dav1d::pixel::MatrixCoefficients::BT709 => {
             Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Bt709))
         }
-        // This is arguable, some applications prefer to go with Bt.709 as default,
-        // and some applications prefer Bt.601 as default.
-        // For ex. `Chrome` always prefer Bt.709 even for SD content
-        // However, nowadays standard should be Bt.709 for HD+ size otherwise Bt.601
+        // MIAF 7.3.6.4 defines matrix_coefficients 5 or 6 (BT.601) as the default, and libavif
+        // decodes Unspecified as BT.601.
         dav1d::pixel::MatrixCoefficients::Unspecified => {
-            Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Bt709))
+            Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Bt601))
         }
         dav1d::pixel::MatrixCoefficients::Reserved => Err(ImageError::Unsupported(
             UnsupportedError::from_format_and_kind(
@@ -433,7 +452,7 @@ fn get_matrix(
             Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Bt601))
         }
         dav1d::pixel::MatrixCoefficients::ST170M => {
-            Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Smpte240))
+            Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Bt601))
         }
         dav1d::pixel::MatrixCoefficients::ST240M => {
             Ok(YuvMatrixStrategy::KrKb(YuvStandardMatrix::Smpte240))
@@ -527,12 +546,12 @@ impl<R: Read> ImageDecoder for AvifDecoder<R> {
             )));
         }
 
-        let yuv_range = match self.picture.color_range() {
+        let yuv_range = match self.color_range {
             dav1d::pixel::YUVRange::Limited => YuvIntensityRange::Tv,
             dav1d::pixel::YUVRange::Full => YuvIntensityRange::Pc,
         };
 
-        let matrix_strategy = get_matrix(self.picture.matrix_coefficients())?;
+        let matrix_strategy = get_matrix(self.matrix_coefficients)?;
 
         // Identity matrix should be possible only on 4:4:4
         if matrix_strategy == YuvMatrixStrategy::Identity
